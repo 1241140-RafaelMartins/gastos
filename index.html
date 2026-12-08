@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Gastos">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Gastos</title>
+<style>
+:root{--bg:#f2f2f7;--card:#fff;--text:#111;--muted:#6b6b70;--line:#e3e3e8;--accent:#0a7d5a;--bad:#d13438}
+@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#f5f5f7;--muted:#98989f;--line:#333336;--accent:#2fbf8f;--bad:#ff6961}}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:16px -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--text);padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 32px);max-width:520px;margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:20px}
+h1::first-letter{text-transform:uppercase}
+h2{font-size:13px;color:var(--muted);text-transform:uppercase;margin:20px 4px 8px}
+button,input,select{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer}
+.nav{font-size:28px;width:44px;height:44px;color:var(--accent)}
+.card{background:var(--card);border-radius:14px;padding:16px}
+.total{font-size:40px;font-weight:700}
+.muted{color:var(--muted);font-size:14px}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;background:var(--accent)}
+.over{color:var(--bad)} .bar i.over{background:var(--bad)}
+.link{color:var(--accent);padding:6px 0}
+form{display:grid;gap:10px;grid-template-columns:1fr 1fr}
+input,select{width:100%;min-width:0;min-height:44px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;-webkit-appearance:none;appearance:none}
+.full{grid-column:1/-1}
+.primary{background:var(--accent);color:#fff;border-radius:10px;min-height:48px;font-weight:600}
+.row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border:0}
+.row div{flex:1;min-width:0;overflow-wrap:anywhere}
+.del{color:var(--bad);font-size:22px;width:44px;height:44px}
+.cat{padding:6px 0}
+.cat p{display:flex;justify-content:space-between}
+.actions{display:flex;justify-content:space-around;margin-top:20px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<header>
+  <button class="nav" id="prev" aria-label="Mês anterior">‹</button>
+  <h1 id="month"></h1>
+  <button class="nav" id="next" aria-label="Mês seguinte">›</button>
+</header>
+
+<section class="card">
+  <div class="muted">Gasto este mês</div>
+  <div class="total" id="total"></div>
+  <div class="bar" id="budgetBar" hidden><i></i></div>
+  <div class="muted" id="left"></div>
+  <button class="link" id="setBudget">Definir orçamento mensal</button>
+</section>
+
+<h2>Nova despesa</h2>
+<form class="card" id="form">
+  <input id="amount" inputmode="decimal" placeholder="Valor (€)" required>
+  <select id="category" aria-label="Categoria"></select>
+  <input id="note" class="full" placeholder="Descrição (opcional)" maxlength="80">
+  <input id="date" class="full" type="date" required>
+  <button class="primary full">Adicionar</button>
+</form>
+
+<h2>Por categoria</h2>
+<section class="card" id="cats"></section>
+
+<h2>Despesas</h2>
+<section class="card" id="list"></section>
+
+<div class="actions">
+  <button class="link" id="export">Guardar cópia</button>
+  <button class="link" id="import">Repor cópia</button>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+</div>
+
+<script>
+const CATS = ['🍽️ Alimentação','🚌 Transportes','🏠 Casa','🎓 Faculdade','🎉 Lazer','🛍️ Compras','💊 Saúde','📈 Investimentos','📦 Outros'];
+const KEY = 'gastos-v1';
+const $ = id => document.getElementById(id);
+const eur = c => (c / 100).toLocaleString('pt-PT', {style:'currency', currency:'EUR'});
+const pad = n => String(n).padStart(2, '0');
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+
+// Valores guardados em cêntimos para evitar erros de arredondamento.
+let data = {budget: 0, items: []};
+try { data = JSON.parse(localStorage.getItem(KEY)) || data; } catch {}
+let month = today().slice(0, 7);
+
+const save = () => localStorage.setItem(KEY, JSON.stringify(data));
+// Aceita "12,50", "12.50" e "1.234,56". Devolve cêntimos ou NaN.
+const parseAmount = s => {
+  s = s.replace(/[\s€]/g, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  return /^\d+(\.\d{1,2})?$/.test(s) ? Math.round(Number(s) * 100) : NaN;
+};
+// Cria elementos com textContent: o texto escrito nunca é interpretado como HTML.
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+const barEl = (pct, over) => { const b = el('div', 'bar'), i = el('i', over ? 'over' : ''); i.style.width = Math.min(pct, 100) + '%'; b.append(i); return b; };
+
+function render() {
+  const [y, m] = month.split('-').map(Number);
+  $('month').textContent = new Date(y, m - 1).toLocaleDateString('pt-PT', {month:'long', year:'numeric'});
+  const items = data.items.filter(x => x.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  const total = items.reduce((s, x) => s + x.cents, 0);
+  $('total').textContent = eur(total);
+
+  const over = data.budget > 0 && total > data.budget;
+  $('total').className = 'total' + (over ? ' over' : '');
+  $('budgetBar').hidden = !data.budget;
+  if (data.budget) {
+    const i = $('budgetBar').firstElementChild;
+    i.style.width = Math.min(total / data.budget * 100, 100) + '%';
+    i.className = over ? 'over' : '';
+    $('left').textContent = over ? `Passaste ${eur(total - data.budget)} do orçamento de ${eur(data.budget)}`
+                                 : `Restam ${eur(data.budget - total)} de ${eur(data.budget)}`;
+  } else $('left').textContent = '';
+
+  const sums = {};
+  items.forEach(x => sums[x.category] = (sums[x.category] || 0) + x.cents);
+  $('cats').replaceChildren(...Object.entries(sums).sort((a, b) => b[1] - a[1]).map(([name, c]) => {
+    const row = el('div', 'cat'), p = el('p');
+    p.append(el('span', '', name), el('span', '', eur(c)));
+    row.append(p, barEl(c / total * 100));
+    return row;
+  }));
+  if (!items.length) $('cats').append(el('div', 'muted', 'Ainda sem despesas neste mês.'));
+
+  $('list').replaceChildren(...items.map(x => {
+    const row = el('div', 'row'), info = el('div'), del = el('button', 'del', '×');
+    info.append(el('p', '', x.note || x.category), el('p', 'muted', `${x.date.split('-').reverse().join('/')} · ${x.category}`));
+    del.setAttribute('aria-label', 'Apagar');
+    del.onclick = () => {
+      if (!confirm(`Apagar ${eur(x.cents)}?`)) return;
+      data.items = data.items.filter(i => i.id !== x.id); save(); render();
+    };
+    row.append(info, el('strong', '', eur(x.cents)), del);
+    return row;
+  }));
+  if (!items.length) $('list').append(el('div', 'muted', 'Nada para mostrar.'));
+}
+
+function shift(n) {
+  const [y, m] = month.split('-').map(Number), d = new Date(y, m - 1 + n);
+  month = `${d.getFullYear()}-${pad(d.getMonth()+1)}`;
+  render();
+}
+
+CATS.forEach(c => $('category').add(new Option(c)));
+$('date').value = today();
+$('prev').onclick = () => shift(-1);
+$('next').onclick = () => shift(1);
+
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const cents = parseAmount($('amount').value);
+  if (!(cents > 0)) return alert('Escreve um valor válido, por exemplo 12,50');
+  data.items.push({id: Date.now(), cents, category: $('category').value, note: $('note').value.trim(), date: $('date').value});
+  month = $('date').value.slice(0, 7);
+  save(); render();
+  $('amount').value = $('note').value = '';
+  document.activeElement.blur();
+};
+
+$('setBudget').onclick = () => {
+  const s = prompt('Orçamento mensal em € (0 para remover):', data.budget ? String(data.budget / 100).replace('.', ',') : '');
+  if (s === null) return;
+  const cents = parseAmount(s);
+  if (Number.isNaN(cents)) return alert('Valor inválido');
+  data.budget = cents; save(); render();
+};
+
+$('export').onclick = async () => {
+  const file = new File([JSON.stringify(data)], `gastos-${today()}.json`, {type:'application/json'});
+  if (navigator.canShare?.({files:[file]})) return navigator.share({files:[file]}).catch(() => {});
+  const a = el('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+};
+$('import').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    const ok = Number.isInteger(d.budget) && Array.isArray(d.items) && d.items.every(x =>
+      Number.isInteger(x.cents) && typeof x.date === 'string' && typeof x.category === 'string');
+    if (!ok) throw 0;
+    if (!confirm(`Substituir os dados atuais por ${d.items.length} despesas da cópia?`)) return;
+    data = d; save(); render();
+  } catch { alert('Este ficheiro não é uma cópia válida.'); }
+};
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+navigator.storage?.persist?.();
+render();
+</script>
+</body>
+</html>
